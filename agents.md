@@ -1,132 +1,154 @@
-# Project Development & Architecture Documentation (`agents.md`)
+# FixMate Server — Architecture Documentation (`agents.md`)
 
 ## 1. Project Overview
-This repository contains a modular, production-ready, reusable backend starter template designed for Express.js full-stack assignments. It adheres to an MVC architecture enhanced with a Service Layer, uses native ES modules (`import`/`export`), integrates the official MongoDB Native Driver (`MongoClient`), and provides a decoupled Stripe payment foundation (payments are verified directly via the Stripe API — no webhook processing).
+
+Express.js REST API for **FixMate**, a role-based repair-service platform
+(customers, technicians, admins). It uses native ES modules, the official
+MongoDB Node driver, and Stripe one-time payments.
+
+Layering is intentionally simple:
+
+```
+route (auth/role guards) → controller (HTTP + business rules) → model (MongoDB queries)
+```
+
+There is **no separate service layer** and **no webhook processing**: checkout
+sessions are created in `payment.controller.js` via `config/stripe.js`, and
+payment verification calls the Stripe API directly from the success page flow
+(`checkout.sessions.retrieve`). The frontend (Next.js) owns Better Auth and its
+own Mongo connection; this server validates the shared session token from the
+`session` collection on every protected request.
 
 ---
 
 ## 2. Directory Structure
 
 ```text
-assignment_9-server/
+fixmate-server/
+├── api/
+│   └── index.js                  # Vercel serverless entry (re-exports app)
 ├── config/
-│   ├── db.js                   # Reusable MongoDB Native Driver connection & database singleton
-│   └── stripe.js               # Stripe SDK instance lazy initializer
-├── routes/
-│   ├── index.routes.js         # Central API route aggregator (/api/v1)
-│   ├── health.routes.js        # Health status check route (/api/v1/health)
-│   ├── billing.routes.js       # Billing routes (/api/v1/billing)
-├── controllers/
-│   ├── billing.controller.js   # HTTP controller for checkout sessions
-├── services/
-│   ├── billing.service.js      # Business logic: line item formatting, idempotency, updates
-│   └── stripe.service.js       # Direct Stripe API calls (checkout session creation)
-├── models/
-│   ├── users.model.js         # MongoDB queries for user accounts
-│   ├── services.model.js      # MongoDB queries for service listings
-│   ├── booking.model.js       # MongoDB queries for repair bookings
-│   └── payment.model.js       # MongoDB queries for payment records
+│   ├── db.js                     # MongoClient singleton: connectDB(), getDB(), getClient()
+│   └── stripe.js                 # Lazy Stripe SDK initializer (STRIPE_SECRET_KEY)
 ├── middlewares/
-│   ├── auth.middleware.js      # Bearer token authentication middleware placeholder
-│   ├── error.middleware.js     # Centralized error handler returning standardized JSON
-│   ├── not-found.middleware.js # 404 handler for unmatched routes
-│   └── validate.middleware.js  # Generic request validation executor
-├── validators/
-│   └── billing.validator.js    # Request validation logic for checkout requests
+│   ├── auth.middleware.js        # verifyToken / verifyCustomer / verifyTechnician / verifyAdmin
+│   ├── error.middleware.js       # Centralized JSON error handler
+│   └── not-found.middleware.js   # 404 handler
+├── models/
+│   ├── users.model.js            # user collection (lookup, role/profile updates)
+│   ├── services.model.js         # services collection (search, approval, availability)
+│   ├── booking.model.js          # bookings collection (create, filter, status/payment updates)
+│   └── payment.model.js          # payments collection (insert, session lookup, lists/revenue)
+├── routes/
+│   ├── index.routes.js           # Mounts all /api sub-routers
+│   ├── health.routes.js          # GET /api/health
+│   ├── services.routes.js        # Public + technician service endpoints
+│   ├── booking.routes.js         # Customer + technician booking endpoints
+│   ├── payment.routes.js         # Checkout, verification, customer payment history
+│   ├── user-profile.routes.js    # PATCH /api/user/profile
+│   ├── users.routes.js           # Admin user management
+│   ├── admin-services.routes.js  # Admin approval queue
+│   ├── admin-booking.routes.js   # Admin all-bookings view
+│   └── admin-transaction.routes.js # Admin payments + revenue
+├── controllers/
+│   ├── services.controller.js
+│   ├── bookings.controller.js
+│   ├── payment.controller.js
+│   └── users.controller.js
 ├── utils/
-│   ├── ApiError.js             # Standardized operational error class
-│   └── asyncHandler.js         # Promise rejection forwarder for Express controllers
-├── app.js                      # Express application setup, CORS & json middlewares
-├── server.js                   # Startup entrypoint: connects DB before listening on PORT
-├── .env                        # Local environment variables (gitignored)
-├── .env.example                # Template for required environment variables
-├── .gitignore                  # Git ignore rules
-└── package.json                # Project dependencies and npm scripts
+│   ├── ApiError.js               # Standardized error class
+│   └── asyncHandler.js           # Async controller wrapper → next(error)
+├── app.js                        # Express app: DB middleware, CORS, JSON parsers, routes, errors
+├── server.js                     # Local entry: dotenv + connectDB() + listen(PORT)
+├── vercel.json                   # Rewrites all paths to /api/index.js
+├── .env.example
+└── package.json
 ```
 
 ---
 
-## 3. Architecture & File Responsibilities
+## 3. File Responsibilities
 
-### Configuration Layer (`config/`)
-- **`config/db.js`**:
-  - Initializes and maintains a single `MongoClient` connection across the application lifecycle.
-  - Reads `MONGODB_URI` and `DB_NAME` from environment variables.
-  - Exposes `connectDB()` to connect during startup, and `getDB()` for models and services to access the database instance without re-connecting.
-  - Exposes `getClient()` for transactions or graceful shutdown.
-- **`config/stripe.js`**:
-  - Lazily initializes the Stripe SDK instance using `STRIPE_SECRET_KEY`.
-  - Ensures Stripe secrets stay exclusively on the backend.
+### Configuration (`config/`)
+- **`db.js`** — keeps one cached `MongoClient` / `Db`. `connectDB()` is called per
+  request in `app.js` (and at startup in `server.js`), reviving the connection
+  if the driver closed its topology. Models call `getDB()`.
+- **`stripe.js`** — `getStripeInstance()` lazily creates the Stripe client from
+  `STRIPE_SECRET_KEY`.
 
-### Utilities (`utils/`)
-- **`utils/ApiError.js`**:
-  - Custom subclass of `Error` containing `statusCode`, `success: false`, and an optional `errors` array.
-- **`utils/asyncHandler.js`**:
-  - Eliminates repetitive `try/catch` boilerplate in controllers by wrapping async handlers and passing caught exceptions to `next(error)`.
+### Middleware (`middlewares/`)
+- **`auth.middleware.js`** — reads the Bearer token, looks up the Better Auth
+  `session` document, then the `user` document. Exports `verifyToken`,
+  `verifyCustomer`, `verifyTechnician`, `verifyAdmin`, `optionalAuth`.
+- **`error.middleware.js`** — normalizes errors to `{ success, message, ... }`.
+- **`not-found.middleware.js`** — 404s unmatched routes.
 
-### Middleware Layer (`middlewares/`)
-- **`middlewares/error.middleware.js`**:
-  - Catches all errors passed via `next()`.
-  - Normalizes unexpected runtime errors into `ApiError` structures and returns clean JSON with stack traces included only in `development` mode.
-- **`middlewares/not-found.middleware.js`**:
-  - Catches requests targeting unmapped routes and raises a 404 `ApiError`.
-- **`middlewares/validate.middleware.js`**:
-  - Executes schema validation functions on incoming requests, returning a 400 Bad Request if validation rules fail.
-- **`middlewares/auth.middleware.js`**:
-  - Reusable placeholder to inspect Bearer tokens in incoming headers, ready for JWT or session verification logic when requirements are provided.
+### Models (`models/`)
+- Thin wrappers over MongoDB collections. No ORM.
 
-### Models Layer (`models/`)
-- **`models/users.model.js`**: User account queries (lookup, role updates).
-- **`models/services.model.js`**: Service listing queries (public search, approval status).
-- **`models/booking.model.js`**: Repair booking queries (create, filter by customer/technician/admin, status updates).
-- **`models/payment.model.js`**: Payment record queries (insert, lookup by Stripe session id, lists).
+### Controllers (`controllers/`)
+- **`payment.controller.js`** — creates the Stripe Checkout session from a
+  booking (server-side price/ownership checks), verifies the returned session,
+  records the payment, and marks the booking as paid; also lists payments and
+  admin revenue.
+- **`bookings.controller.js`** — booking creation, customer list/cancel,
+  technician list/status updates, admin list.
+- **`services.controller.js`** — public search/details and technician CRUD.
+- **`users.controller.js`** — admin user list/role change, profile update.
 
-### Services Layer (`services/`)
-- **`services/stripe.service.js`**:
-  - Wraps Stripe SDK operations (`checkout.sessions.create`).
-- **`services/payment.service.js`**:
-  - Handles payment business logic.
-  - Validates line items server-side to prevent trusting client-supplied prices or statuses.
-  - Orchestrates checkout session creation. Payment status is verified directly against the Stripe API (`checkout.sessions.retrieve`) — no webhook processing.
+### Routes (`routes/`)
+- `index.routes.js` mounts every sub-router under `/api`.
+- See the endpoint table below.
 
-### Controllers Layer (`controllers/`)
-- **`controllers/billing.controller.js`**:
-  - Extracts parameters from `req.body`, invokes `BillingService.createCheckoutSession`, and returns a standardized response.
-
-### Routes Layer (`routes/`)
-- **`routes/health.routes.js`**: `GET /api/v1/health` for monitoring server availability.
-- **`routes/billing.routes.js`**: `POST /api/v1/billing/create-checkout-session`.
-- **`routes/index.routes.js`**: Central router mounting all standard JSON API routes under `/api/v1`.
-
-### Application & Server Layer (`app.js` & `server.js`)
-- **`app.js`**:
-  - Mounts CORS with configurable origins (`CLIENT_ORIGIN`).
-  - Mounts routes, 404 handler, and error middleware.
-- **`server.js`**:
-  - Bootstraps environment variables via `import 'dotenv/config'`.
-  - Connects to MongoDB via `await connectDB()`. If the connection fails, the process exits with code 1.
-  - Starts listening on `PORT` once database connectivity is confirmed.
+### Application / Deployment
+- **`app.js`** — DB connection middleware → CORS (`CLIENT_ORIGIN`) → JSON
+  parsers → `/api` routes → 404 → error handler.
+- **`server.js`** — local development/production entry point.
+- **`api/index.js` + `vercel.json`** — serverless deployment: all requests are
+  rewritten to the Express app.
 
 ---
 
-## 4. Setup & Running the Server
+## 4. API Endpoints
 
-1. **Install Dependencies**:
-   ```bash
-   npm install
-   ```
-2. **Configure Environment Variables**:
-   Copy `.env.example` to `.env` and configure your credentials:
-   ```env
-   PORT=5000
-   NODE_ENV=development
-   MONGODB_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net
-   DB_NAME=starter_db
-   CLIENT_ORIGIN=http://localhost:3000
-   STRIPE_SECRET_KEY=sk_test_...
-   CLIENT_SUCCESS_URL=http://localhost:3000/payment/success
-   CLIENT_CANCEL_URL=http://localhost:3000/payment/cancel
-   ```
-3. **Run the Application**:
-   - Production: `npm start`
-   - Development (with nodemon): `npm run dev`
+Base path: `/api`
+
+| Method | Path | Access | Purpose |
+|---|---|---|---|
+| GET | `/health` | public | Health check |
+| GET | `/services` | public | Approved/available services, search + filters |
+| GET | `/services/:id` | public | Service details |
+| GET | `/services/own` | technician | Technician's own listings |
+| POST | `/services` | technician | Create a service (pending approval) |
+| PATCH | `/services/:id` | technician | Edit service |
+| PATCH | `/services/:id/availability` | technician | Toggle availability |
+| DELETE | `/services/:id` | technician | Delete service |
+| POST | `/bookings` | customer | Request a repair |
+| GET | `/bookings/own` | customer | Customer's bookings |
+| PATCH | `/bookings/:id/cancel` | customer | Cancel a requested booking |
+| GET | `/bookings/technician` | technician | Assigned requests |
+| PATCH | `/bookings/:id/status` | technician | Accept / reject / start / complete |
+| POST | `/payment/create-checkout-session` | customer | Stripe Checkout URL for a completed booking |
+| GET | `/payment/verify-session` | customer | Verify paid session, save payment, mark booking paid |
+| GET | `/payment/my-payments` | customer | Customer payment history |
+| PATCH | `/user/profile` | authenticated | Update name / phone / area / bio / image |
+| GET | `/admin/users` | admin | All users |
+| PATCH | `/admin/users/:id/role` | admin | Change a user's role |
+| GET | `/admin/services` | admin | All services (filter by `?status=`) |
+| PATCH | `/admin/services/:id/approval` | admin | Approve / reject a service |
+| GET | `/admin/bookings` | admin | All bookings (filter by `?status=`) |
+| GET | `/admin/transactions` | admin | All payments + total revenue |
+
+---
+
+## 5. Setup & Running
+
+```bash
+npm install
+cp .env.example .env   # fill in MongoDB, Stripe, CORS, DB_NAME
+npm run dev            # nodemon (local)
+npm start              # node server.js
+```
+
+Deployment: push to Vercel — `vercel.json` routes every request to
+`api/index.js`, which exports the Express app.
