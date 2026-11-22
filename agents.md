@@ -15,9 +15,9 @@ route (auth/role guards) → controller (HTTP + business rules) → model (Mongo
 There is **no separate service layer** and **no webhook processing**: checkout
 sessions are created in `payment.controller.js` via `config/stripe.js`, and
 payment verification calls the Stripe API directly from the success page flow
-(`checkout.sessions.retrieve`). The frontend (Next.js) owns Better Auth and its
-own Mongo connection; this server validates the shared session token from the
-`session` collection on every protected request.
+(`checkout.sessions.retrieve`). The frontend (Next.js) owns Better Auth and mints
+a JWT via its `jwt()` plugin; this server verifies that token against Better
+Auth's JWKS endpoint using `jose` and reads the role from the JWT payload.
 
 ---
 
@@ -77,9 +77,13 @@ fixmate-server/
   `STRIPE_SECRET_KEY`.
 
 ### Middleware (`middlewares/`)
-- **`auth.middleware.js`** — reads the Bearer token, looks up the Better Auth
-  `session` document, then the `user` document. Exports `verifyToken`,
-  `verifyCustomer`, `verifyTechnician`, `verifyAdmin`, `optionalAuth`.
+- **`auth.middleware.js`** — reads the Bearer JWT, verifies it with `jose`'s
+  `jwtVerify` against a cached `createRemoteJWKSet` pointing at
+  `${BETTER_AUTH_URL || CLIENT_ORIGIN}/api/auth/jwks`. The JWT payload contains the
+  Better Auth user (name, email, role, image, sub), so `req.user` is built directly
+  from it — no session/user collection lookup. Invalid or expired tokens produce
+  `401`. Exports `verifyToken`, `verifyCustomer`, `verifyTechnician`, `verifyAdmin`,
+  `optionalAuth`.
 - **`error.middleware.js`** — normalizes errors to `{ success, message, ... }`.
 - **`not-found.middleware.js`** — 404s unmatched routes.
 
@@ -149,6 +153,11 @@ cp .env.example .env   # fill in MongoDB, Stripe, CORS, DB_NAME
 npm run dev            # nodemon (local)
 npm start              # node server.js
 ```
+
+Key dependencies: `express`, `mongodb`, `stripe`, `jose` (JWT/JWKS verification),
+`cors`, `dotenv`, `jsonwebtoken`. Protected requests expect a JWT minted by the
+frontend at `/api/auth/token`; the JWKS URL is derived from `BETTER_AUTH_URL` or
+the first entry of `CLIENT_ORIGIN`.
 
 Deployment: push to Vercel — `vercel.json` routes every request to
 `api/index.js`, which exports the Express app.
