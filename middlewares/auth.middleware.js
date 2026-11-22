@@ -1,42 +1,48 @@
-import { ObjectId } from 'mongodb';
-import { getDB } from '../config/db.js';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import ApiError from '../utils/ApiError.js';
 
+const authBaseUrl = (
+  process.env.CLIENT_ORIGIN?.split(',')[0]?.trim() ||
+  'http://localhost:3000'
+).replace(/\/+$/, '');
 
-const getSessionsCollection = () => getDB().collection('session');
-const getUsersCollection = () => getDB().collection('user');
+const JWKS = createRemoteJWKSet(new URL(`${authBaseUrl}/api/auth/jwks`));
 
 
 const resolveUserFromToken = async (req) => {
   const authHeader = req.headers.authorization;
 
-  if (!authHeader) {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
   }
 
-  const token = authHeader.split(' ')[1];
-
+  const token = authHeader.slice(7).trim();
   if (!token) {
     return null;
   }
 
-  const session = await getSessionsCollection().findOne({ token });
+  try {
 
-  if (!session) {
+    const { payload } = await jwtVerify(token, JWKS);
+
+    if (!payload?.email) {
+      return null;
+    }
+
+    const userId = payload.sub || payload.id;
+
+    return {
+      id: userId,
+      _id: userId,
+      name: payload.name || 'User',
+      email: payload.email,
+      role: payload.role || 'customer',
+      image: payload.image ?? null,
+    };
+  } catch {
     return null;
   }
-
-  const userId = session.userId;
-
-  const isObjectId = /^[a-f\d]{24}$/i.test(userId);
-
-  if (!isObjectId) {
-    return null;
-  }
-
-  return await getUsersCollection().findOne({ _id: new ObjectId(String(userId)) });
 };
-
 
 export const verifyToken = async (req, res, next) => {
   try {
@@ -47,13 +53,11 @@ export const verifyToken = async (req, res, next) => {
     }
 
     req.user = user;
-
     return next();
   } catch (error) {
     return next(error);
   }
 };
-
 
 export const optionalAuth = async (req, res, next) => {
   try {
@@ -70,8 +74,6 @@ export const optionalAuth = async (req, res, next) => {
 };
 
 /**
- * Role guards — run AFTER verifyToken (they trust req.user.role).
- * Wrong role -> 403 Forbidden.
  * @param {string} role - 'customer' | 'technician' | 'admin'
  */
 const requireRole = (role) => {
@@ -93,5 +95,5 @@ export default {
   optionalAuth,
   verifyCustomer,
   verifyTechnician,
-  verifyAdmin
+  verifyAdmin,
 };

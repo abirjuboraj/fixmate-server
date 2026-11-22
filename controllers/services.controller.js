@@ -156,6 +156,8 @@ export const getSingleService = asyncHandler(async (req, res) => {
     data: {
       ...service,
       technicianImage: technicianUser?.image ?? null,
+      technicianArea: technicianUser?.area ?? null,
+      technicianBio: technicianUser?.bio ?? null,
     },
   });
 });

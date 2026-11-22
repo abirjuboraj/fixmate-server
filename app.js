@@ -7,8 +7,6 @@ import notFoundMiddleware from './middlewares/not-found.middleware.js';
 
 const app = express();
 
-// 1. Serverless DB Connection Middleware
-// Ensures MongoDB connection is established before route handlers run (essential for Vercel)
 app.use(async (req, res, next) => {
   try {
     await connectDB();

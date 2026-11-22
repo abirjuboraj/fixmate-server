@@ -80,14 +80,14 @@ export const findUserById = async (id) => {
 /**
  *
  * @param {string} email
- * @returns {Promise<{ image?: string|null }|null>}
+ * @returns {Promise<{ image?: string|null, area?: string|null, bio?: string|null }|null>}
  */
 export const findUserByEmail = async (email) => {
   if (!email) return null;
 
   return await usersCollection().findOne(
     { email: String(email).trim() },
-    { projection: { image: 1 } }
+    { projection: { image: 1, area: 1, bio: 1 } }
   );
 };
 
