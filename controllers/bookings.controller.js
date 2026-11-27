@@ -11,6 +11,7 @@ import {
   updateBookingStatusByTechnician,
   findBookingByTechnician,
   getAllBookings,
+  submitBookingReview,
 } from "../models/booking.model.js";
 
 /**
@@ -197,6 +198,79 @@ export const cancelBooking = asyncHandler(async (req, res) => {
   });
 });
 
+export const submitReview = asyncHandler(async (req, res) => {
+  const customer = requireCustomerIdentity(req);
+
+  const id = req.params.id;
+
+  const { review, rating } = req.body || {};
+
+  if (!/^[a-f\d]{24}$/i.test(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid booking id.",
+    });
+  }
+
+  const numericRating = Number(rating);
+
+  if (
+    !Number.isInteger(numericRating) ||
+    numericRating < 1 ||
+    numericRating > 5
+  ) {
+    throw new ApiError(400, "Rating must be a whole number from 1 to 5");
+  }
+
+  const text = String(review ?? "").trim();
+
+  if(!text) {
+    throw new ApiError(400, "Please write a short review")
+  }
+
+  if (text.length > 300) {
+    throw new ApiError(400, "Review must be 300 characters or fewer.");
+  }
+
+  const booking = await findBookingByCustomer(id, customer.email);
+
+  if(!booking) {
+    return res.status(404).json({
+      success: false,
+      message: "Booking not found"
+    })
+  }
+
+  if(booking.status !== "completed" || booking.paymentStatus !== "paid"){
+    return res.status(400).json({
+      success: false,
+      message: "You can review a booking onl after it is completed and paid"
+    })
+  }
+
+   if (booking.rating !== undefined && booking.rating !== null) {
+    return res.status(409).json({
+      success: false,
+      message: "You have already reviewed this booking.",
+    });
+  }
+
+  const updated = await submitBookingReview (id, customer.email, numericRating, text);
+
+  if(!updated) {
+    return res.status(409).json({
+      success: false,
+      message: "Review could not be saved. Please try again"
+    })
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: "thank you! Your review has been submitted",
+    data: updated
+  })
+});
+
 // technician bookings get
 
 export const getTechnicianBookings = asyncHandler(async (req, res) => {
@@ -277,31 +351,29 @@ export const updateStatus = asyncHandler(async (req, res) => {
   });
 });
 
-
 // admin all bookings get
 
-export const getAllBookingsForAdmin = asyncHandler(async(req, res)=> {
-   const {status} = req.query;
+export const getAllBookingsForAdmin = asyncHandler(async (req, res) => {
+  const { status } = req.query;
 
-   const filter = {}
+  const filter = {};
 
-   if(status && status !== "all")
-    filter.status = status;
+  if (status && status !== "all") filter.status = status;
 
+  const bookings = await getAllBookings(filter);
 
-   const bookings = await getAllBookings(filter);
-
-   return res.status(200).json({
+  return res.status(200).json({
     success: true,
     message: "All bookings fetched successfully",
     data: bookings,
-   })
-})
+  });
+});
 
 export default {
   createBooking,
   getMyBookings,
   cancelBooking,
+  submitReview,
   getTechnicianBookings,
   updateStatus,
   getAllBookingsForAdmin,

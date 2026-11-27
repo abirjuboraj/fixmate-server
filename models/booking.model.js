@@ -151,9 +151,6 @@ export const updateBookingStatusByTechnician = async (
 };
 
 /**
- * Updates a booking's payment status to 'paid'.
- * Called after successful Stripe checkout.
- *
  * @param {string} bookingId
  * @returns {Promise<object|null>}
  */
@@ -168,6 +165,81 @@ export const markBookingAsPaid = async (bookingId) => {
     },
     { returnDocument: "after" },
   );
+};
+
+/**
+ *
+ * @param {string} bookingId
+ * @param {string} customerEmail
+ * @param {number} rating
+ * @param {string} review
+ * @returns {Promise<object|null>}
+ */
+
+export const submitBookingReview = async (
+  bookingId,
+  customerEmail,
+  rating,
+  review,
+) => {
+  let objectId;
+
+  try {
+    objectId = new ObjectId(bookingId);
+  } catch {
+    return null;
+  }
+
+  return await bookingsCollection().findOneAndUpdate(
+    {
+      _id: objectId,
+      customerEmail,
+      status: "completed",
+      paymentStatus: "paid",
+      rating: { $exists: false },
+    },
+    {
+      $set: {
+        rating,
+        review,
+        reviewedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" },
+  );
+};
+
+/**
+ * @param {string} serviceId
+ * @returns {Promise<{averageRating: number, reviewCount: number}>}
+ */
+export const getRatingStatsByServiceId = async (serviceId) => {
+  const stats = await bookingsCollection()
+    .aggregate([
+      {
+        $match: {
+          serviceId: String(serviceId),
+          paymentStatus: "paid",
+          rating: { $type: "number" },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          averageRating: { $avg: "$rating" },
+          reviewCount: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  const result = stats[0];
+
+  return {
+    averageRating: result ? Math.round(result.averageRating * 10) / 10 : 0,
+    reviewCount: result ? result.reviewCount : 0,
+  };
 };
 
 // admin all bookings get

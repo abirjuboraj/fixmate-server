@@ -13,6 +13,7 @@ import {
 } from "../models/services.model.js";
 import { ObjectId } from "mongodb";
 import { findUserByEmail } from "../models/users.model.js";
+import { getRatingStatsByServiceId } from "../models/booking.model.js";
 
 /**
  *
@@ -78,10 +79,17 @@ export const getAllServices = asyncHandler(async (req, res) => {
     limit,
   });
 
+  const servicesWithRatings = await Promise.all(
+    services.map(async (service) => ({
+      ...service,
+      ...(await getRatingStatsByServiceId(service._id))
+    }))
+  );
+
   return res.status(200).json({
     success: true,
     message: "Services fetched successfully",
-    data: services,
+    data: servicesWithRatings,
   });
 });
 
@@ -131,10 +139,7 @@ export const getMyServices = asyncHandler(async (req, res) => {
   });
 });
 
-/**
- * Controller to fetch a single service by ID (Public).
- * Hidden services (pending/rejected/unavailable) are only visible to their owner.
- */
+
 export const getSingleService = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
@@ -150,11 +155,14 @@ export const getSingleService = asyncHandler(async (req, res) => {
 
   const technicianUser = await findUserByEmail(service.technicianEmail);
 
+  const ratingStats = await getRatingStatsByServiceId(service._id);
+
   return res.status(200).json({
     success: true,
     message: "Service fetched successfully",
     data: {
       ...service,
+      ...ratingStats,
       technicianImage: technicianUser?.image ?? null,
       technicianArea: technicianUser?.area ?? null,
       technicianBio: technicianUser?.bio ?? null,
